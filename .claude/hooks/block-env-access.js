@@ -21,6 +21,74 @@ try {
   commandTouchesEnv = (c) => typeof c === "string" && /\.env(?!\.example\b)/i.test(c);
 }
 
+// Grep의 glob은 ripgrep --glob으로 넘어가고, --glob은 .gitignore·숨김 파일 규칙보다 우선한다 —
+// "*", "*env*", ".en?"처럼 .env라는 글자가 없어도 .env를 고르는 glob이 있다 (보안 스캔 F3, 2026-11-29).
+// glob 문법을 읽어 .env를 찾는 대신, glob이 흔한 .env 파일 이름을 고르는지 직접 대 본다.
+// shortcut: 아래 목록 밖의 이름(.env.qa 등)을 *.qa처럼 확장자만으로 고르면 놓친다 — 그런 이름을 쓰는 프로젝트면 목록에 추가.
+const ENV_NAMES = [
+  ".env", ".env.local", ".env.dev", ".env.development", ".env.development.local", ".env.prod",
+  ".env.production", ".env.production.local", ".env.test", ".env.test.local", ".env.staging",
+];
+// ripgrep glob → 정규식: * ? [..] 는 / 를 넘지 않고 ** 는 넘는다, {a,b} 대안, 점 파일도 고른다, 대소문자 무시(NTFS)
+function globToRegex(glob) {
+  let re = "";
+  let depth = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      re += ".*";
+      i += glob[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else if (c === "[" && glob.indexOf("]", i + 2) > 0) {
+      const j = glob.indexOf("]", i + 2);
+      const cls = glob.slice(i + 1, j).replace(/\\/g, "\\\\");
+      re += "[" + (cls[0] === "!" ? "^" + cls.slice(1) : cls) + "]";
+      i = j;
+    } else if (c === "{") (depth++, (re += "(?:"));
+    else if (c === "}" && depth) (depth--, (re += ")"));
+    else if (c === "," && depth) re += "|";
+    else re += c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  }
+  try {
+    return new RegExp("^" + re + "$", "i");
+  } catch {
+    return null;
+  }
+}
+// 괄호 밖의 공백·쉼표로 쪼갠다 — Grep 도구가 한 문자열의 여러 패턴을 나눠 넘기는지 확인하지 못해 안전 쪽으로 본다 (6affa96 리뷰 권고 #2)
+function splitPatterns(glob) {
+  const parts = [];
+  let cur = "";
+  let depth = 0;
+  for (const c of glob) {
+    if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && depth) depth--;
+    if (!depth && (c === "," || /\s/.test(c))) {
+      if (cur) parts.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+// 디렉터리 부분은 실제 디렉터리 이름과 맞을 수 있으니(apps/web/.env.local) 마지막 조각만 .env 이름에 대 본다 (6affa96 리뷰 치명 #1)
+function patternCanPickEnv(pat) {
+  if (pat.startsWith("!")) return false; // 제외 패턴은 아무것도 더 고르지 않는다
+  if (/\{[^}]*\//.test(pat)) return true; // 중괄호 안의 / 는 조각을 나눌 수 없다 — 안전 쪽(차단)
+  const last = pat.slice(pat.lastIndexOf("/") + 1);
+  if (last === "" || last === "**") return true; // 디렉터리 지정·그 아래 전부
+  const re = globToRegex(last);
+  if (!re) return true; // 해석 못 하는 glob은 안전 쪽(차단)
+  return ENV_NAMES.some((n) => re.test(n));
+}
+function globCanPickEnv(glob) {
+  if (typeof glob !== "string" || !glob) return false;
+  if (/\.env(?!\.example\b)/i.test(glob)) return true;
+  // Windows 구분자 — glob 이스케이프 \ 는 쓰지 않는다고 본다
+  return splitPatterns(glob.replace(/\\/g, "/")).some(patternCanPickEnv);
+}
+
 readHookInput((payload) => {
   const toolName = payload?.tool_name;
   const ti = payload?.tool_input || {};
@@ -51,8 +119,7 @@ readHookInput((payload) => {
   }
 
   if (toolName === "Grep") {
-    const globRefsEnv = typeof ti.glob === "string" && /\.env(?!\.example\b)/.test(ti.glob);
-    if (isEnvPath(ti.path) || globRefsEnv) block(`Grep (path/glob이 .env를 겨냥)`);
+    if (isEnvPath(ti.path) || globCanPickEnv(ti.glob)) block(`Grep (path/glob이 .env를 고를 수 있음 — glob은 *.js처럼 확장자로 좁힐 것)`);
     process.exit(0);
   }
 
