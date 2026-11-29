@@ -371,7 +371,23 @@ CASES.push(
   ["block-env-access.js", grepGlob("*.js"), "ALLOW", "[F3] 평범한 확장자 glob"],
   ["block-env-access.js", grepGlob("**/*.{ts,tsx}"), "ALLOW", "[F3] 중괄호 확장자 glob"],
   ["block-env-access.js", grepGlob("src/**/*.md"), "ALLOW", "[F3] 디렉터리 + 확장자 glob"],
-  ["block-env-access.js", grepGlob(`*${E}.example`), "ALLOW", "[F3] 플레이스홀더만 고르는 glob"]
+  ["block-env-access.js", grepGlob(`*${E}.example`), "ALLOW", "[F3] 플레이스홀더만 고르는 glob"],
+  // 6affa96 리뷰 치명 #1 — 디렉터리 접두 glob이 중첩 .env(apps/web/.env.local)를 고른다
+  ["block-env-access.js", grepGlob("apps/**"), "BLOCK", "[F3] 접두 + ** 는 아래 전부를 고른다"],
+  ["block-env-access.js", grepGlob("src/**"), "BLOCK", "[F3] src/**"],
+  ["block-env-access.js", grepGlob("apps/*/*"), "BLOCK", "[F3] 접두 + 마지막 조각 *"],
+  ["block-env-access.js", grepGlob("packages/*/.*"), "BLOCK", "[F3] 접두 + 점 파일 전부"],
+  ["block-env-access.js", grepGlob("sr[c]/**"), "BLOCK", "[F3] 문자 클래스 접두"],
+  ["block-env-access.js", grepGlob("apps/"), "BLOCK", "[F3] 디렉터리만 지정 (빈 마지막 조각은 안전 쪽)"],
+  ["block-env-access.js", grepGlob(".*"), "BLOCK", "[F3] 점 파일 전부 (QA 권고)"],
+  ["block-env-access.js", grepGlob("**/.*"), "BLOCK", "[F3] 모든 위치의 점 파일 (QA 권고)"],
+  // 리뷰 권고 #2 — 한 문자열에 여러 패턴 (도구가 쪼개 넘기는지 미확인이라 쪼개서 본다)
+  ["block-env-access.js", grepGlob("*.js *"), "BLOCK", "[F3] 공백으로 붙인 두 번째 패턴 *"],
+  ["block-env-access.js", grepGlob("*.js,*"), "BLOCK", "[F3] 쉼표로 붙인 두 번째 패턴 *"],
+  ["block-env-access.js", grepGlob("apps/*/*.ts"), "ALLOW", "[F3] 접두 + 확장자"],
+  ["block-env-access.js", grepGlob("apps/**/*.ts"), "ALLOW", "[F3] 접두 + ** + 확장자"],
+  ["block-env-access.js", grepGlob("*.js *.txt"), "ALLOW", "[F3] 확장자 패턴 두 개 (Grep 도구는 공백·쉼표로 쪼갬 — 2026-11-29 실측)"],
+  ["block-env-access.js", grepGlob("!*.js"), "ALLOW", "[F3] 제외 패턴만 (QA 권고)"]
 );
 // block-env-access — NotebookEdit는 file_path가 아니라 notebook_path를 쓴다 (2b50c7a 리뷰 범위 밖 관찰)
 CASES.push(

@@ -56,12 +56,37 @@ function globToRegex(glob) {
     return null;
   }
 }
+// 괄호 밖의 공백·쉼표로 쪼갠다 — Grep 도구가 한 문자열의 여러 패턴을 나눠 넘기는지 확인하지 못해 안전 쪽으로 본다 (6affa96 리뷰 권고 #2)
+function splitPatterns(glob) {
+  const parts = [];
+  let cur = "";
+  let depth = 0;
+  for (const c of glob) {
+    if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && depth) depth--;
+    if (!depth && (c === "," || /\s/.test(c))) {
+      if (cur) parts.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+// 디렉터리 부분은 실제 디렉터리 이름과 맞을 수 있으니(apps/web/.env.local) 마지막 조각만 .env 이름에 대 본다 (6affa96 리뷰 치명 #1)
+function patternCanPickEnv(pat) {
+  if (pat.startsWith("!")) return false; // 제외 패턴은 아무것도 더 고르지 않는다
+  if (/\{[^}]*\//.test(pat)) return true; // 중괄호 안의 / 는 조각을 나눌 수 없다 — 안전 쪽(차단)
+  const last = pat.slice(pat.lastIndexOf("/") + 1);
+  if (last === "" || last === "**") return true; // 디렉터리 지정·그 아래 전부
+  const re = globToRegex(last);
+  if (!re) return true; // 해석 못 하는 glob은 안전 쪽(차단)
+  return ENV_NAMES.some((n) => re.test(n));
+}
 function globCanPickEnv(glob) {
   if (typeof glob !== "string" || !glob) return false;
   if (/\.env(?!\.example\b)/i.test(glob)) return true;
-  const re = globToRegex(glob.replace(/\\/g, "/")); // Windows 구분자 — glob 이스케이프 \ 는 쓰지 않는다고 본다
-  if (!re) return true; // 해석 못 하는 glob은 안전 쪽(차단)
-  return ENV_NAMES.some((n) => re.test(n) || re.test("d/" + n) || re.test("a/b/" + n));
+  // Windows 구분자 — glob 이스케이프 \ 는 쓰지 않는다고 본다
+  return splitPatterns(glob.replace(/\\/g, "/")).some(patternCanPickEnv);
 }
 
 readHookInput((payload) => {
