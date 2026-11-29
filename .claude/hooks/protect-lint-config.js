@@ -9,6 +9,11 @@
 //
 // 정당한 설정 변경이 필요하면 에이전트가 하지 않고 사용자에게 요청한다(사용자가 직접 편집).
 // 대상 아님(의도): 빌드·테스트 설정(vite·jest·playwright·tsconfig), pyproject.toml(의존성과 섞여 있음).
+//
+// 가드 파일 보호 (보안 스캔 F2, 2026-11-29): 훅 스크립트·배선 파일은 Claude Code가 샌드박스 밖에서 실행한다.
+// 샌드박스 안의 위임 세션이 이를 고치면 다음 도구 호출 때 사용자 권한으로 실행된다. 그래서 파일 도구로 고치면
+// Claude Code는 매번 확인창(ask), Codex apply_patch는 확인창이 없으니 차단한다 — 처음 만드는 것도 같다
+// (settings.local.json을 새로 만들면 훅을 더할 수 있다). 셸로 쓰는 경우는 위 한계와 같이 막지 못한다.
 const fs = require("fs");
 const path = require("path");
 const { readHookInput } = require("./lib/read-hook-input");
@@ -70,20 +75,55 @@ function realBase(p) {
   }
 }
 
+const GUARD_FILES = [
+  /(^|\/)\.claude\/hooks\//i,
+  /(^|\/)\.claude\/settings(\.[^/]*)?\.json$/i,
+  /(^|\/)\.codex\/hooks\.json$/i,
+  /(^|\/)\.agents\/hooks\.json$/i,
+  /(^|\/)\.agents\/scripts\//i,
+  /(^|\/)scripts\/(agy-guard|check-syntax)\.js$/i,
+];
+
+// UNC·장치 경로(\\host\share, //host/share, \\?\, \\.\)에 fs를 부르면 Windows가 그 호스트로 SMB 접속해
+// NTLM 인증 정보를 보낸다 — 승인 전에 도는 훅이라 사용자가 거부해도 이미 늦다 (보안 스캔 F1, 2026-11-29)
+const isRemote = (s) => /^[\\/]{2}/.test(s);
+
 readHookInput((payload) => {
   const ti = payload?.tool_input || {};
+  const toolName = payload?.tool_name;
   // Codex apply_patch는 상대 경로를 줄 수 있다 — 훅 프로세스 cwd가 아니라 payload.cwd 기준으로 판정 (리뷰 권고 4)
   const base0 = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
-  for (const raw of targets(payload?.tool_name, ti)) {
+  const guardHits = [];
+  for (const raw of targets(toolName, ti)) {
     const p = path.resolve(base0, raw);
-    const base = path.basename(p.replace(/\\/g, "/"));
-    const real = realBase(p);
-    if ((isProtectedName(base) || (real && isProtectedName(real))) && exists(p)) {
+    const slashed = p.replace(/\\/g, "/");
+    const base = path.basename(slashed);
+    const remote = isRemote(raw) || isRemote(p);
+    const real = remote ? null : realBase(p);
+    // 원격 경로는 존재를 확인할 수 없으니 보호 이름이면 차단한다
+    if ((isProtectedName(base) || (real && isProtectedName(real))) && (remote || exists(p))) {
       console.error(
         `차단: 기존 린터·포매터 설정 "${base}" 수정 — 검사 설정을 약하게 하지 말고 코드를 고칠 것. 정당한 설정 변경이면 사용자에게 직접 수정을 요청할 것 (AGENTS.md 금지 — 포매터·린터 설정의 규칙 파일 제외 금지).`
       );
       process.exit(2);
     }
+    if (GUARD_FILES.some((re) => re.test(slashed))) guardHits.push(raw);
+  }
+  if (guardHits.length) {
+    const why = `가드 파일 수정: ${guardHits.join(", ")} — 훅 스크립트·배선은 샌드박스 밖에서 실행된다 (AGENTS.md 문서 소유권: 사용자 소유).`;
+    if (toolName === "apply_patch") {
+      console.error(`차단: ${why} Codex 세션은 가드 파일을 고치지 않는다. 필요하면 사용자에게 요청할 것.`);
+      process.exit(2);
+    }
+    console.log(
+      JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "ask",
+          permissionDecisionReason: `${why} 사용자가 요청한 수정이 맞는지 확인할 것.`,
+        },
+      })
+    );
   }
   process.exit(0);
 });

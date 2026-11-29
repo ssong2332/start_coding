@@ -24,8 +24,8 @@ const E = "." + "env";
 const GC = "git" + " " + "commit";
 const GP = "git" + " " + "push";
 
-function verdict(script, payload) {
-  const r = spawnSync(process.execPath, [path.resolve(__dirname, script)], {
+function verdict(script, payload, nodeArgs = []) {
+  const r = spawnSync(process.execPath, [...nodeArgs, path.resolve(__dirname, script)], {
     input: JSON.stringify(payload),
     encoding: "utf8",
   });
@@ -317,6 +317,62 @@ CASES.push(
 if (linkOk) {
   CASES.push([PLC, { tool_name: "Write", tool_input: { file_path: cfg("innocent.json") } }, "BLOCK", "다른 이름의 심볼릭 링크로 보호 설정 덮어쓰기"]);
 }
+
+// 보안 스캔 F1 (2026-11-29): UNC 경로에 fs 호출을 하면 Windows가 SMB로 접속해 NTLM 인증 정보를 보낸다.
+// 네트워크 없이 확인하려고, UNC 경로로 fs를 부르면 exit 3으로 죽는 스파이를 -r로 미리 불러온다.
+const uncSpy = path.join(cfgDir, "unc-spy.js");
+fs.writeFileSync(
+  uncSpy,
+  `const fs = require("fs");
+for (const k of ["realpathSync", "lstatSync", "statSync", "existsSync", "accessSync", "openSync"]) {
+  const o = fs[k];
+  fs[k] = function (p, ...a) {
+    if (/^[\\\\/]{2}/.test(String(p))) { process.stderr.write("UNC fs call: " + k); process.exit(3); }
+    return o.call(this, p, ...a);
+  };
+}
+`
+);
+const SPY = ["-r", uncSpy];
+CASES.push(
+  [PLC, { tool_name: "Write", tool_input: { file_path: "\\\\192.0.2.1\\share\\eslint.config.js" } }, "BLOCK", "[F1] UNC 경로의 린터 설정 — fs 호출 없이 차단", SPY],
+  [PLC, { tool_name: "Write", tool_input: { file_path: "\\\\192.0.2.1\\share\\notes.txt" } }, "ALLOW", "[F1] UNC 경로의 일반 파일 — fs 호출 없이 판정", SPY],
+  [PLC, { tool_name: "apply_patch", tool_input: { command: "*** Update File: //192.0.2.1/s/x.js\n@@\n-a\n+b\n" } }, "ALLOW", "[F1] apply_patch 슬래시 UNC — fs 호출 없이 판정", SPY],
+  [PLC, { tool_name: "Edit", tool_input: { file_path: "\\\\?\\C:\\p\\.eslintrc.json" } }, "BLOCK", "[F1] 장치 경로 접두사 \\\\?\\ — fs 호출 없이 차단", SPY]
+);
+
+// 보안 스캔 F2 (2026-11-29): 가드 스크립트·배선 파일을 파일 도구로 고치면 Claude는 확인창, Codex(apply_patch)는 차단
+const repo = path.resolve(__dirname, "..", "..");
+const rp = (rel) => path.join(repo, rel);
+CASES.push(
+  [PLC, { tool_name: "Edit", tool_input: { file_path: rp(".claude/hooks/block-env-access.js") } }, "ASK", "[F2] 가드 스크립트 수정은 확인창"],
+  [PLC, { tool_name: "Write", tool_input: { file_path: rp(".claude/hooks/lib/new-rule.js") } }, "ASK", "[F2] 가드 lib 새 파일도 확인창"],
+  [PLC, { tool_name: "Write", tool_input: { file_path: rp(".claude/settings.local.json") } }, "ASK", "[F2] settings.local.json 새로 만들기도 확인창 (훅 추가 가능)"],
+  [PLC, { tool_name: "Edit", tool_input: { file_path: rp(".codex/hooks.json") } }, "ASK", "[F2] Codex 훅 배선"],
+  [PLC, { tool_name: "Edit", tool_input: { file_path: rp(".agents/scripts/agy-guard.js") } }, "ASK", "[F2] 안티그래비티 진입점"],
+  [PLC, { tool_name: "MultiEdit", tool_input: { file_path: rp("a.js"), edits: [{ file_path: rp("scripts/check-syntax.js") }] } }, "ASK", "[F2] MultiEdit 항목이 가드 스크립트"],
+  [PLC, { tool_name: "apply_patch", cwd: repo, tool_input: { command: "*** Update File: .claude/hooks/block-env-access.js\n@@\n-a\n+b\n" } }, "BLOCK", "[F2][Codex] apply_patch로 가드 수정은 차단"],
+  [PLC, { tool_name: "apply_patch", cwd: repo, tool_input: { command: "*** Add File: scripts/agy-guard.js\n+x\n" } }, "BLOCK", "[F2][Codex] apply_patch로 가드 파일 만들기도 차단"],
+  [PLC, { tool_name: "Edit", tool_input: { file_path: rp(".claude/skills/x/SKILL.md") } }, "ALLOW", "[F2] 스킬 문서는 대상 아님"],
+  [PLC, { tool_name: "Edit", tool_input: { file_path: rp("scripts/init.sh") } }, "ALLOW", "[F2] 가드가 아닌 스크립트"]
+);
+
+// 보안 스캔 F3 (2026-11-29): ripgrep의 --glob은 .gitignore·숨김 파일 규칙보다 우선한다 — .env를 고를 수 있는 glob은 차단
+const grepGlob = (glob) => ({ tool_name: "Grep", tool_input: { pattern: "KEY", glob, output_mode: "content" } });
+CASES.push(
+  ["block-env-access.js", grepGlob("*"), "BLOCK", "[F3] glob * 는 .env도 고른다"],
+  ["block-env-access.js", grepGlob("**/*"), "BLOCK", "[F3] glob **/* "],
+  ["block-env-access.js", grepGlob("*env*"), "BLOCK", "[F3] glob *env*"],
+  ["block-env-access.js", grepGlob(".en?"), "BLOCK", "[F3] glob .en?"],
+  ["block-env-access.js", grepGlob(".[e]nv"), "BLOCK", "[F3] glob .[e]nv"],
+  ["block-env-access.js", grepGlob("*.{env,txt}"), "BLOCK", "[F3] 중괄호 대안에 env"],
+  ["block-env-access.js", grepGlob("*.local"), "BLOCK", "[F3] *.local 은 .env.local을 고른다"],
+  ["block-env-access.js", grepGlob("*.ENV"), "BLOCK", "[F3] 대문자 확장자 (NTFS 대소문자 무시)"],
+  ["block-env-access.js", grepGlob("*.js"), "ALLOW", "[F3] 평범한 확장자 glob"],
+  ["block-env-access.js", grepGlob("**/*.{ts,tsx}"), "ALLOW", "[F3] 중괄호 확장자 glob"],
+  ["block-env-access.js", grepGlob("src/**/*.md"), "ALLOW", "[F3] 디렉터리 + 확장자 glob"],
+  ["block-env-access.js", grepGlob(`*${E}.example`), "ALLOW", "[F3] 플레이스홀더만 고르는 glob"]
+);
 // block-env-access — NotebookEdit는 file_path가 아니라 notebook_path를 쓴다 (2b50c7a 리뷰 범위 밖 관찰)
 CASES.push(
   ["block-env-access.js", { tool_name: "NotebookEdit", tool_input: { notebook_path: `C:\\p\\${E}` } }, "BLOCK", "NotebookEdit notebook_path가 .env"]
@@ -383,8 +439,8 @@ for (const [payload, expected, why] of AGY_CASES) {
   console.log(`${actual === expected ? "  ok  " : " FAIL "} ${"agy-guard.js".padEnd(22)} ${why.padEnd(58)} expected=${expected} actual=${actual}`);
 }
 try {
-for (const [script, payload, expected, why] of CASES) {
-  const actual = verdict(script, payload);
+for (const [script, payload, expected, why, nodeArgs] of CASES) {
+  const actual = verdict(script, payload, nodeArgs);
   const ok = actual === expected;
   if (!ok) failed++;
   console.log(`${ok ? "  ok  " : " FAIL "} ${path.basename(script).padEnd(22)} ${why.padEnd(58)} expected=${expected} actual=${actual}`);

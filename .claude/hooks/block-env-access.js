@@ -21,6 +21,49 @@ try {
   commandTouchesEnv = (c) => typeof c === "string" && /\.env(?!\.example\b)/i.test(c);
 }
 
+// Grep의 glob은 ripgrep --glob으로 넘어가고, --glob은 .gitignore·숨김 파일 규칙보다 우선한다 —
+// "*", "*env*", ".en?"처럼 .env라는 글자가 없어도 .env를 고르는 glob이 있다 (보안 스캔 F3, 2026-11-29).
+// glob 문법을 읽어 .env를 찾는 대신, glob이 흔한 .env 파일 이름을 고르는지 직접 대 본다.
+// shortcut: 아래 목록 밖의 이름(.env.qa 등)을 *.qa처럼 확장자만으로 고르면 놓친다 — 그런 이름을 쓰는 프로젝트면 목록에 추가.
+const ENV_NAMES = [
+  ".env", ".env.local", ".env.dev", ".env.development", ".env.development.local", ".env.prod",
+  ".env.production", ".env.production.local", ".env.test", ".env.test.local", ".env.staging",
+];
+// ripgrep glob → 정규식: * ? [..] 는 / 를 넘지 않고 ** 는 넘는다, {a,b} 대안, 점 파일도 고른다, 대소문자 무시(NTFS)
+function globToRegex(glob) {
+  let re = "";
+  let depth = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      re += ".*";
+      i += glob[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else if (c === "[" && glob.indexOf("]", i + 2) > 0) {
+      const j = glob.indexOf("]", i + 2);
+      const cls = glob.slice(i + 1, j).replace(/\\/g, "\\\\");
+      re += "[" + (cls[0] === "!" ? "^" + cls.slice(1) : cls) + "]";
+      i = j;
+    } else if (c === "{") (depth++, (re += "(?:"));
+    else if (c === "}" && depth) (depth--, (re += ")"));
+    else if (c === "," && depth) re += "|";
+    else re += c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  }
+  try {
+    return new RegExp("^" + re + "$", "i");
+  } catch {
+    return null;
+  }
+}
+function globCanPickEnv(glob) {
+  if (typeof glob !== "string" || !glob) return false;
+  if (/\.env(?!\.example\b)/i.test(glob)) return true;
+  const re = globToRegex(glob.replace(/\\/g, "/")); // Windows 구분자 — glob 이스케이프 \ 는 쓰지 않는다고 본다
+  if (!re) return true; // 해석 못 하는 glob은 안전 쪽(차단)
+  return ENV_NAMES.some((n) => re.test(n) || re.test("d/" + n) || re.test("a/b/" + n));
+}
+
 readHookInput((payload) => {
   const toolName = payload?.tool_name;
   const ti = payload?.tool_input || {};
@@ -51,8 +94,7 @@ readHookInput((payload) => {
   }
 
   if (toolName === "Grep") {
-    const globRefsEnv = typeof ti.glob === "string" && /\.env(?!\.example\b)/.test(ti.glob);
-    if (isEnvPath(ti.path) || globRefsEnv) block(`Grep (path/glob이 .env를 겨냥)`);
+    if (isEnvPath(ti.path) || globCanPickEnv(ti.glob)) block(`Grep (path/glob이 .env를 고를 수 있음 — glob은 *.js처럼 확장자로 좁힐 것)`);
     process.exit(0);
   }
 
