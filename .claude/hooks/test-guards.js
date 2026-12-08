@@ -100,6 +100,17 @@ const CASES = [
   // 대소문자 구분을 없앤 뒤의 오탐 방지 (f8fed91 재리뷰 권고 2)
   ["block-no-verify.js", bash(`GIT log -n 5`), "ALLOW", "대문자 git의 commit 아닌 -n (count 옵션)"],
   ["block-no-verify.js", bash(`Git commit -m "x"`), "ALLOW", "섞인 대소문자의 평범한 커밋"],
+  // 2026-12-08 킷 개선안 #3 보류 기록: 아래 입력은 이전 정규식(전체 줄)만 잡는다. 구간 분할로 "&& sed -n" 오탐을
+  // 없애려던 두 시도(fix/no-verify-false-positive 7d62872·4195a6c)가 각각 이 중 일부를 통과시켰다 — 고치려면 전부 BLOCK 유지
+  ["block-no-verify.js", bash(`${GC} -m x 2>&1 -n`), "BLOCK", "리다이렉트 2>&1 뒤의 -n"],
+  ["block-no-verify.js", bash(`${GC} -m x &>/dev/null -n`), "BLOCK", "&> 리다이렉트 뒤의 -n"],
+  ["block-no-verify.js", bash(`${GC} -m $(cat msg.txt) -n`), "BLOCK", "$( ) 치환 뒤의 -n"],
+  ["block-no-verify.js", bash(`${GC} -m (Get-Content m.txt) -n`), "BLOCK", "PowerShell 괄호 식 뒤의 -n"],
+  ["block-no-verify.js", bash(`${GC} -m "a\`"; b" -n`), "BLOCK", "PowerShell 백틱 이스케이프 따옴표 안의 ;"],
+  ["block-no-verify.js", bash(`${GC} -m "$(echo "a;b")" -n`), "BLOCK", "$( ) 안 중첩 따옴표의 ;"],
+  ["block-no-verify.js", bash(`${GC} -m "$(printf "%s" "a && b")" -n`), "BLOCK", "$( ) 안 중첩 따옴표의 &&"],
+  ["block-no-verify.js", bash(`${GC} -m "\`echo "a;b"\`" -n`), "BLOCK", "백틱 치환 안 중첩 따옴표의 ;"],
+  ["block-no-verify.js", bash(`${GC} -m x && sed -n 55p a.txt`), "BLOCK", "알려진 오탐(보류) — 커밋과 다른 명령을 &&로 잇지 말 것"],
   // confirm-agy-delegate — 안티그래비티 권한 우회 실행은 매번 사용자 확인 (리뷰 권고 4)
   ["confirm-agy-delegate.js", bash(`agy --dangerously-skip-permissions -p "Read x/prompt.md"`), "ASK", "권한 우회 위임 실행"],
   ["confirm-agy-delegate.js", bash(`cd repo && agy.exe --dangerously-skip-permissions -p "x"`), "ASK", "연결 명령·.exe 이름"],
