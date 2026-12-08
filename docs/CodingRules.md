@@ -10,6 +10,8 @@
 - 테스트 없이 "동작 확인됨" 보고 금지.
 - **코드 교체 시 주변 변수/문맥 소실 금지**: `edit_file`(`Target`/`Replacement`) 또는 `replace_file_content`(`StartLine`~`EndLine`) 사용 시 교체 범위를 변경 대상 전후 1~2줄 이내로 외과적으로 한정하며, 상하위 필수 변수 선언문이나 import문이 함께 삭제되지 않도록 반드시 확인한다.
 - **CSS `!important` 남용 및 무분별한 트랜지션 덮어쓰기 금지**: 기존 `transition`이 적용된 속성(`transform`, `opacity` 등)을 리셋할 때는 단일 속성 강제 주입 대신 상태 클래스(`.is-settled`) 분리 또는 `transition: none` 사전 지정을 필수로 한다.
+- **셸 문법으로 환경 변수를 넣는 명령을 다른 셸에 그대로 옮겨 쓰기 금지**: Bash `E2E_PORT=3105 npm test`, cmd `set "E2E_PORT=3105"`, PowerShell `$env:E2E_PORT='3105'`은 서로 호환되지 않고, 다른 셸을 거치면 값이 오류 없이 빠진다. 아래 "검증된 명령어"에는 어느 셸에서 성공했는지 적고 셸마다 행을 따로 둔다. 포트처럼 값이 결과를 바꾸는 변수는 실행 로그에서 실제 적용된 값을 확인해 증거에 남긴다.
+- **PowerShell 5.1에서 인코딩을 생략한 한글 파일 입출력 금지**: 읽기는 `Get-Content -Encoding utf8`처럼 인코딩을 명시한다(기본값은 시스템 코드 페이지라 한글이 깨진다). 다른 도구가 파싱할 파일(JSON 등)은 `[IO.File]::WriteAllText(경로, 내용)`로 BOM 없는 UTF-8로 쓴다 — 5.1의 `Out-File`·`Set-Content -Encoding utf8`은 BOM을 붙여 `JSON.parse` 등이 실패할 수 있다.
 - **`setTimeout` 다중 체이닝을 통한 UI 시퀀스 제어 금지**: 레이스 컨디션 및 유저 클릭 중복 방지를 위해 Web Animations API(`animation.finished`)나 `transitionend` Promise, 혹은 유한 상태 기계(FSM)로 상태 전이를 제어한다.
 
 ## 규칙 (언어 확정 후 채운다)
